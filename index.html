@@ -709,21 +709,83 @@ $('#goiy').onclick = e => {
 };
 function veChat() {
   const h = $('#hoithoai');
-  h.innerHTML = (chat.map((m, i) => `<div class="tin ${m.me ? 'toi' : ''} ${m.loi ? 'hong' : ''}">${esc(m.text)}</div>` + (m.actions || []).map((a, k) => {
+  h.innerHTML = (chat.map((m, i) => `<div class="tin ${m.me ? 'toi' : ''} ${m.loi ? 'hong' : ''}">${esc(m.text)}</div>${m.giay ? `<small class="mo" style="font-size:12px">${esc(m.giay)}</small>` : ''}` + (m.actions || []).map((a, k) => {
     const t = a.kind === 'thuchi' ? [`${a.type} ${tien(a.amount)}`, [a.cat, tenNgay(a.date), a.time, a.note]] : [a.title, [tenNgay(a.date), a.time, a.important ? 'Quan trọng' : '', a.note]];
     return `<div class="dexuat"><span class="nd"><b>${esc(t[0])}</b><small>${t[1].filter(Boolean).map(esc).join(', ')}</small></span>${a.xong ? `<span class="nho mo">${a.xong}</span>` : `<button class="nut phu be" data-bo="${i}.${k}">Bỏ</button><button class="nut be" data-luu="${i}.${k}">Lưu</button>`}</div>`;
   }).join('')).join('') || '<p class="mo">Kể khoản chi hoặc việc cần nhớ, trợ lý soạn sẵn để bạn bấm Lưu. Cũng có thể hỏi về thu chi và lịch.</p>') + (dangHoi ? '<div class="tin mo"><span id="giay">Đang trả lời…</span> <button class="lk" id="dung">Dừng</button></div>' : '');
   h.scrollTop = h.scrollHeight;
   if (nhoMay() && !DEMO) kho.set('chat', chat.slice(-40));
 }
+/* Câu ngắn, rõ ràng thì tự hiểu ngay trên máy. Chỉ cần hơi mơ hồ là trả về null để hỏi Gemini. */
+const TU_KHOA = {
+  'Ăn uống': ['ăn', 'uống', 'cơm', 'phở', 'bún', 'hủ tiếu', 'mì', 'bánh mì', 'bánh', 'cà phê', 'cafe', 'cf', 'trà sữa', 'trà', 'nhậu', 'đi chợ'],
+  'Đi lại': ['xăng', 'đổ xăng', 'grab', 'taxi', 'gửi xe', 'rửa xe', 'sửa xe', 'vé xe', 'xe ôm', 'xe buýt'],
+  'Nhà cửa, điện nước': ['tiền điện', 'tiền nước', 'tiền nhà', 'thuê nhà', 'internet', 'wifi', 'gas'],
+  'Gia đình, con cái': ['sữa', 'tã', 'bỉm', 'học phí', 'đồ chơi'],
+  'Mua sắm': ['quần áo', 'áo', 'quần', 'giày', 'dép', 'shopee', 'lazada'],
+  'Sức khỏe': ['thuốc', 'khám', 'khám bệnh', 'nha khoa', 'gym'],
+  'Giải trí': ['phim', 'karaoke', 'game', 'du lịch']
+};
+function hieuNhanh(goc) {
+  const cau = goc.normalize('NFC').trim().replace(/[.!]+$/, ''), t = ' ' + cau.toLowerCase().replace(/[,;]\s/g, ' ').replace(/\s+/g, ' ') + ' ';
+  const co = ds => ds.split('|').some(x => t.includes(' ' + x + ' '));
+  if (t.length > 80 || /\?/.test(t) || co('gì|nào|sao|không|ko|hả|nhiêu|mấy|nên|tổng|so|hay|xem|xóa|đổi|hủy|bỏ|dời|chưa|rồi|và|với cả|cộng|mỗi')) return null;
+  const hoa = x => { x = x.replace(/\s+/g, ' ').trim(); return x ? x[0].toUpperCase() + x.slice(1) : ''; };
+  const TIEN = /(^|\s)(\d+(?:tr|củ)\d|\d+(?:[.,]\d+)?\s?(?:tr|triệu|củ|k|nghìn|ngàn)|\d{1,3}(?:\.\d{3})+\s?đ?|\d{4,9}\s?đ?)(?=\s|$)/i;
+  const m = TIEN.exec(cau);
+  if (m) {
+    const con = cau.replace(TIEN, ' ');
+    if (/\d/.test(con) || co('trả|nợ|vay|mượn|nhận|thu|bán|chuyển|hoàn|nhắc|hẹn|mai|mốt|thứ|ngày|tuần|tháng|kia|sẽ|định|cần|muốn|được|cho')) return null;
+    let k = ' ' + con.toLowerCase().replace(/\s+/g, ' ') + ' ', cat = '', type = 'Chi';
+    if (co('lương|thưởng')) {
+      if ((co('lương') && co('thưởng')) || co('phát|chi')) return null;
+      type = 'Thu'; cat = co('lương') ? 'Lương' : 'Thưởng';
+    } else {
+      const thay = new Set();
+      Object.entries(TU_KHOA).flatMap(([c, ds]) => ds.map(x => [c, x])).sort((a, b) => b[1].length - a[1].length)
+        .forEach(([c, x]) => { if (k.includes(' ' + x + ' ')) { thay.add(c); k = k.replace(' ' + x + ' ', '  '); } });
+      if (thay.size !== 1) return null;
+      cat = [...thay][0];
+    }
+    if (!S.cats.some(c => c.type === type && c.name === cat)) return null;
+    const qua = co('hôm qua'), g = new Date(), amount = docTien(m[2]);
+    if (!(amount >= 1000)) return null;
+    return { kind: 'thuchi', type, amount, cat, date: qua ? cong(nay(), -1) : nay(), time: qua ? '' : p2(g.getHours()) + ':' + p2(g.getMinutes()), note: hoa(con.replace(/(^|\s)(hôm qua|hôm nay|nay)(?=\s|$)/gi, ' ')) };
+  }
+  const NGAY = /(^|\s)(?:(sáng|trưa|chiều|tối)\s)?(hôm nay|nay|ngày mai|mai|mốt)(?=\s|$)/i;
+  const GIO = /(^|\s)(?:lúc\s)?(\d{1,2})(?:h|:|\s?giờ)(\d{2})?(?:\s(sáng|trưa|chiều|tối)(?!\s(?:hôm nay|nay|ngày mai|mai|mốt)))?(?=\s|$)/i;
+  const n = NGAY.exec(cau), h = GIO.exec(cau);
+  if (!n || !h) return null;
+  const buoi = (h[4] || n[2] || '').toLowerCase(), phut = Number(h[3] || 0);
+  let gio = Number(h[2]);
+  if ((buoi === 'chiều' || buoi === 'tối') && gio < 12) gio += 12;
+  if (buoi === 'trưa' && gio < 4) gio += 12;
+  if (gio > 23 || phut > 59 || (!buoi && gio < 7)) return null;
+  const viec = cau.replace(GIO, ' ').replace(NGAY, ' ').replace(/^\s*nhắc(\s(tôi|mình|anh|em))?(?=\s)/i, ' ').replace(/(^|\s)quan trọng(?=\s|$)/i, ' ');
+  if (/\d/.test(viec) || viec.trim().length < 2 || /(^|\s)(hôm|ngày|thứ|tuần|tháng)(\s|$)/i.test(viec)) return null;
+  const xa = n[3].toLowerCase();
+  return { kind: 'nhachen', title: hoa(viec), date: cong(nay(), xa === 'mốt' ? 2 : /mai/.test(xa) ? 1 : 0), time: p2(gio) + ':' + p2(phut), important: co('quan trọng'), note: '' };
+}
+/* Hỏi Gemini. Quá 7 giây chưa xong thì hỏi thêm model khác, bên nào xong trước lấy bên đó. */
+function hoiGemini(q) {
+  const dau = goi('hoiTroLy', [q], 55);
+  let daGoi = false;
+  const sau = new Promise((ok, hong) => {
+    const h = setTimeout(() => { daGoi = true; goi('hoiTroLy', [{ ...q, duPhong: true }], 48).then(ok, hong); }, 7000);
+    dau.then(() => clearTimeout(h), e => { if (!daGoi) { clearTimeout(h); hong(e); } });
+  });
+  return Promise.any([dau, sau]).catch(e => { throw e.errors.find(x => x.auth) || e.errors[1] || e.errors[0]; });
+}
 async function hoi(text) {
   text = text.trim(); if (!text || dangHoi) return;
+  const biet = hieuNhanh(text);
+  if (biet) { chat.push({ me: true, text }, { text: 'Xem lại rồi bấm Lưu nhé.', actions: [biet] }); veChat(); return; }
   const history = chat.filter(m => !m.loi).slice(-10).map(m => ({ me: m.me, text: m.text }));
   const luot = ++luotHoi, bd = Date.now();
   chat.push({ me: true, text }); dangHoi = true; veChat();
   const dem = setInterval(() => { const g = $('#giay'); if (g && luot === luotHoi) g.textContent = 'Đang trả lời… ' + Math.round((Date.now() - bd) / 1000) + ' giây'; }, 1000);
   let m;
-  try { const r = await goi('hoiTroLy', [{ text, history }], 60); m = { text: r.reply, actions: r.actions }; }
+  try { const r = await hoiGemini({ text, history }); m = { text: r.reply, actions: r.actions, giay: Math.round((Date.now() - bd) / 1000) + ' giây' + (r.ms ? ', trong đó Gemini ' + Math.round(r.ms / 1000) + ' giây' : '') }; }
   catch (e) { m = e.auth ? null : { loi: true, text: e.message }; }
   clearInterval(dem);
   if (luot !== luotHoi) return; // đã bấm Dừng
