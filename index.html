@@ -687,24 +687,48 @@ $('#f-nhac').onsubmit = e => {
 $('#nhac-xoa').onclick = () => { $('#d-nhac').close(); them({ op: 'delTask', id: fn.id }); };
 
 /* ---------- Chat ---------- */
-let chat = [], dangHoi = false;
+let chat = [], dangHoi = false, luotHoi = 0;
 $('#goiy').innerHTML = ['Hôm nay tôi chi gì?', 'Tháng này tiêu nhiều nhất vào đâu?', 'Tuần này còn việc gì?'].map(t => `<button type="button">${t}</button>`).join('');
-$('#goiy').onclick = e => { if (e.target.tagName === 'BUTTON') hoi(e.target.textContent); };
+// Ba câu gợi ý tính ngay trên máy, không cần chờ Gemini
+function traLoiNhanh(i) {
+  const n = nay();
+  if (i === 0) {
+    const ds = trong(n, n).filter(t => t.type === 'Chi').sort(theoGio);
+    return ds.length ? 'Hôm nay chi ' + tien(tong(ds, 'Chi')) + ', gồm:\n' + ds.map(t => '- ' + t.cat + (t.note ? ' (' + t.note + ')' : '') + ': ' + tien(t.amount)).join('\n') : 'Hôm nay chưa ghi khoản chi nào.';
+  }
+  if (i === 1) {
+    const ds = trong(n.slice(0, 7) + '-01', n), g = theoCat(ds, 'Chi'), c = tong(ds, 'Chi');
+    return g.length ? 'Tháng này chi ' + tien(c) + '. Nhiều nhất:\n' + g.slice(0, 3).map(x => '- ' + x[0] + ': ' + tien(x[1]) + ' (' + Math.round(x[1] / c * 100) + '%)').join('\n') : 'Tháng này chưa ghi khoản chi nào.';
+  }
+  const het = cong(dauTuan(n), 6), v = S.tasks.filter(t => !t.done && t.date <= het).sort(theoGio);
+  return v.length ? 'Từ nay tới Chủ nhật còn ' + v.length + ' việc:\n' + v.map(t => '- ' + (t.date < n ? 'Quá hạn, ' : '') + tenNgay(t.date) + (t.time ? ' ' + t.time : '') + ': ' + t.title + (t.important ? ' (quan trọng)' : '')).join('\n') : 'Tuần này không còn việc nào.';
+}
+$('#goiy').onclick = e => {
+  const i = $$('#goiy button').indexOf(e.target); if (i < 0 || dangHoi) return;
+  chat.push({ me: true, text: e.target.textContent }, { text: traLoiNhanh(i) }); veChat();
+};
 function veChat() {
   const h = $('#hoithoai');
   h.innerHTML = (chat.map((m, i) => `<div class="tin ${m.me ? 'toi' : ''} ${m.loi ? 'hong' : ''}">${esc(m.text)}</div>` + (m.actions || []).map((a, k) => {
     const t = a.kind === 'thuchi' ? [`${a.type} ${tien(a.amount)}`, [a.cat, tenNgay(a.date), a.time, a.note]] : [a.title, [tenNgay(a.date), a.time, a.important ? 'Quan trọng' : '', a.note]];
     return `<div class="dexuat"><span class="nd"><b>${esc(t[0])}</b><small>${t[1].filter(Boolean).map(esc).join(', ')}</small></span>${a.xong ? `<span class="nho mo">${a.xong}</span>` : `<button class="nut phu be" data-bo="${i}.${k}">Bỏ</button><button class="nut be" data-luu="${i}.${k}">Lưu</button>`}</div>`;
-  }).join('')).join('') || '<p class="mo">Kể khoản chi hoặc việc cần nhớ, trợ lý soạn sẵn để bạn bấm Lưu. Cũng có thể hỏi về thu chi và lịch.</p>') + (dangHoi ? '<div class="tin mo">Đang trả lời…</div>' : '');
+  }).join('')).join('') || '<p class="mo">Kể khoản chi hoặc việc cần nhớ, trợ lý soạn sẵn để bạn bấm Lưu. Cũng có thể hỏi về thu chi và lịch.</p>') + (dangHoi ? '<div class="tin mo"><span id="giay">Đang trả lời…</span> <button class="lk" id="dung">Dừng</button></div>' : '');
   h.scrollTop = h.scrollHeight;
   if (nhoMay() && !DEMO) kho.set('chat', chat.slice(-40));
 }
 async function hoi(text) {
   text = text.trim(); if (!text || dangHoi) return;
   const history = chat.filter(m => !m.loi).slice(-10).map(m => ({ me: m.me, text: m.text }));
+  const luot = ++luotHoi, bd = Date.now();
   chat.push({ me: true, text }); dangHoi = true; veChat();
-  try { const r = await goi('hoiTroLy', [{ text, history }], 90); chat.push({ text: r.reply, actions: r.actions }); }
-  catch (e) { if (e.auth) { dangHoi = false; return; } chat.push({ loi: true, text: e.message }); }
+  const dem = setInterval(() => { const g = $('#giay'); if (g && luot === luotHoi) g.textContent = 'Đang trả lời… ' + Math.round((Date.now() - bd) / 1000) + ' giây'; }, 1000);
+  let m;
+  try { const r = await goi('hoiTroLy', [{ text, history }], 60); m = { text: r.reply, actions: r.actions }; }
+  catch (e) { m = e.auth ? null : { loi: true, text: e.message }; }
+  clearInterval(dem);
+  if (luot !== luotHoi) return; // đã bấm Dừng
+  if (!m) { dangHoi = false; return; }
+  chat.push(m);
   dangHoi = false; veChat();
 }
 $('#f-chat').onsubmit = e => { e.preventDefault(); if (dangHoi) return; const c = $('#cau'); hoi(c.value); c.value = ''; c.style.height = ''; };
@@ -712,6 +736,7 @@ $('#cau').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isCompos
 $('#cau').oninput = e => { e.target.style.height = '48px'; e.target.style.height = Math.min(130, e.target.scrollHeight + 3) + 'px'; };
 $('#xoachat').onclick = () => { if (dangHoi) return; chat = []; kho.set('chat', null); veChat(); };
 $('#hoithoai').onclick = e => {
+  if (e.target.id === 'dung') { luotHoi++; dangHoi = false; const c = chat.pop(); veChat(); if (c && !$('#cau').value) $('#cau').value = c.text; return; }
   const v = e.target.dataset.luu || e.target.dataset.bo; if (!v) return;
   const [i, k] = v.split('.'), a = chat[i].actions[k];
   if (e.target.dataset.bo) a.xong = 'Đã bỏ';
